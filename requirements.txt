@@ -1,0 +1,9 @@
+streamlit
+google-genai
+python-dotenv
+mysql-connector-python
+PyMuPDF
+python-docx
+Pillow
+pytesseract
+fpdf2
