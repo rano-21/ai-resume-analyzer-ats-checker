@@ -1,12 +1,13 @@
+import os
 from io import BytesIO
 from PIL import Image
 from docx import Document
 import fitz
 import pytesseract
 
-# Update this path if you installed Tesseract somewhere other than the default folder:
-pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-
+windows_tesseract = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+if os.name == "nt" and os.path.exists(windows_tesseract):
+    pytesseract.pytesseract.tesseract_cmd = windows_tesseract
 
 def extract_pdf_text_with_ocr(file):
     if file is None:
