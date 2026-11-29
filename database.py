@@ -1,7 +1,9 @@
 import os
 import json
+from datetime import datetime
 import mysql.connector
 from dotenv import load_dotenv
+import streamlit as st
 
 load_dotenv()
 
@@ -11,7 +13,6 @@ def _get_secret(key, default=None):
     if val:
         return val
     try:
-        import streamlit as st
         if key in st.secrets:
             return st.secrets[key]
     except Exception:
@@ -41,17 +42,46 @@ def get_db_connection():
             password=_get_secret("MYSQL_PASSWORD", ""),
             database=_get_secret("MYSQL_DATABASE"),
             port=int(_get_secret("MYSQL_PORT", 3306)),
-            connection_timeout=5
+            connection_timeout=5,
         )
     except Exception:
         return None
+
+
+def _session_store():
+    if "resumeiq_session_db" not in st.session_state:
+        st.session_state["resumeiq_session_db"] = {
+            "next_resume_id": 1,
+            "next_job_id": 1,
+            "resumes": [],
+            "ai_reviews": [],
+            "job_descriptions": [],
+            "job_matches": [],
+        }
+    return st.session_state["resumeiq_session_db"]
 
 
 # 1. Save uploaded resume
 def save_resume(filename, extracted_text):
     connection = get_db_connection()
     if connection is None:
-        return None
+        store = _session_store()
+        resume_id = store["next_resume_id"]
+        store["next_resume_id"] += 1
+        store["resumes"].insert(
+            0,
+            {
+                "resume_id": resume_id,
+                "filename": filename,
+                "extracted_text": extracted_text,
+                "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "ats_score": 0,
+                "score_breakdown": {},
+                "suggestions": [],
+            },
+        )
+        return resume_id
+
     try:
         cursor = connection.cursor()
         query = """
@@ -73,9 +103,18 @@ def save_resume(filename, extracted_text):
 def save_ats_result(resume_id, ats_result):
     if not resume_id:
         return
+
     connection = get_db_connection()
     if connection is None:
+        store = _session_store()
+        for item in store["resumes"]:
+            if item["resume_id"] == resume_id:
+                item["ats_score"] = ats_result.get("ats_score", 0)
+                item["score_breakdown"] = ats_result.get("score_breakdown", {})
+                item["suggestions"] = ats_result.get("suggestions", [])
+                break
         return
+
     try:
         cursor = connection.cursor()
         query = """
@@ -89,8 +128,8 @@ def save_ats_result(resume_id, ats_result):
                 resume_id,
                 ats_result.get("ats_score", 0),
                 json.dumps(ats_result.get("score_breakdown", {})),
-                json.dumps(ats_result.get("suggestions", []))
-            )
+                json.dumps(ats_result.get("suggestions", [])),
+            ),
         )
         connection.commit()
         cursor.close()
@@ -104,9 +143,20 @@ def save_ats_result(resume_id, ats_result):
 def save_ai_review(resume_id, feedback, review_type="Resume Review"):
     if not resume_id:
         return
+
     connection = get_db_connection()
     if connection is None:
+        store = _session_store()
+        store["ai_reviews"].append(
+            {
+                "resume_id": resume_id,
+                "review_type": review_type,
+                "feedback": feedback,
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        )
         return
+
     try:
         cursor = connection.cursor()
         query = """
@@ -127,7 +177,19 @@ def save_ai_review(resume_id, feedback, review_type="Resume Review"):
 def save_job_description(job_title, company_name, description):
     connection = get_db_connection()
     if connection is None:
-        return None
+        store = _session_store()
+        job_id = store["next_job_id"]
+        store["next_job_id"] += 1
+        store["job_descriptions"].append(
+            {
+                "job_id": job_id,
+                "job_title": job_title,
+                "company_name": company_name,
+                "description": description,
+            }
+        )
+        return job_id
+
     try:
         cursor = connection.cursor()
         query = """
@@ -150,9 +212,22 @@ def save_job_description(job_title, company_name, description):
 def save_job_match(resume_id, job_id, match_result, ai_advice=""):
     if not resume_id or not job_id:
         return
+
     connection = get_db_connection()
     if connection is None:
+        store = _session_store()
+        store["job_matches"].append(
+            {
+                "resume_id": resume_id,
+                "job_id": job_id,
+                "match_percentage": match_result.get("match_percentage", 0),
+                "matched_skills": match_result.get("matched_skills", []),
+                "missing_skills": match_result.get("missing_skills", []),
+                "ai_advice": ai_advice,
+            }
+        )
         return
+
     try:
         cursor = connection.cursor()
         query = """
@@ -169,8 +244,8 @@ def save_job_match(resume_id, job_id, match_result, ai_advice=""):
                 match_result.get("match_percentage", 0),
                 json.dumps(match_result.get("matched_skills", [])),
                 json.dumps(match_result.get("missing_skills", [])),
-                ai_advice
-            )
+                ai_advice,
+            ),
         )
         connection.commit()
         cursor.close()
@@ -184,7 +259,17 @@ def save_job_match(resume_id, job_id, match_result, ai_advice=""):
 def get_resume_history():
     connection = get_db_connection()
     if connection is None:
-        return []
+        store = _session_store()
+        return [
+            {
+                "resume_id": item["resume_id"],
+                "filename": item["filename"],
+                "uploaded_at": item["uploaded_at"],
+                "ats_score": item["ats_score"],
+            }
+            for item in store["resumes"]
+        ]
+
     try:
         cursor = connection.cursor(dictionary=True)
         query = """
@@ -212,9 +297,16 @@ def get_resume_history():
 def delete_resume(resume_id):
     if not resume_id:
         return False
+
     connection = get_db_connection()
     if connection is None:
-        return False
+        store = _session_store()
+        before = len(store["resumes"])
+        store["resumes"] = [
+            item for item in store["resumes"] if item["resume_id"] != resume_id
+        ]
+        return len(store["resumes"]) < before
+
     try:
         cursor = connection.cursor()
         query = "DELETE FROM resumes WHERE resume_id = %s"
@@ -233,7 +325,11 @@ def delete_resume(resume_id):
 def clear_all_history():
     connection = get_db_connection()
     if connection is None:
-        return 0
+        store = _session_store()
+        count = len(store["resumes"])
+        store["resumes"] = []
+        return count
+
     try:
         cursor = connection.cursor()
         cursor.execute("DELETE FROM resumes WHERE resume_id > 0")
